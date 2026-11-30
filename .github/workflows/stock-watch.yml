@@ -1,16 +1,21 @@
 name: iPhone Stock Watch (Apple Store Hong Kong)
 
-# Nine slots per 135-second cycle: GitHub at 0, VPS 2 at 15, VPS 1 at 30, then VPS 3 to
-# VPS 8 every 15 s; when one is out, the others close up (the main server says who works).
-# Each remote answer is handed to the main server over SSH. Only the server sends to
-# Telegram and keeps the history, so nothing arrives twice.
+# GitHub alone checks Apple (since 30 November 2026; the VPS are switched off): every 10
+# minutes at :00, :10, … on the clock, a Telegram alert as soon as something comes into
+# stock or sells out, and a quiet status every 30 minutes.
 #
 # Runs follow each other: 10 minutes into a run the next one is lined up. It waits (one
 # at a time, see concurrency) and takes over as soon as this run ends, after its 5.5 hours
-# or earlier if GitHub loses it. GitHub often skips the watchdog's schedule, so the chain
-# must not depend on it.
+# or earlier if GitHub loses it. What was in stock (stock_state.json) goes from run to run
+# through the Actions cache, so a new run reports only real changes; the first run starts
+# from the copy in the repository. GitHub often skips the watchdog's schedule, so the
+# chain must not depend on it.
 on:
   workflow_dispatch:
+    inputs:
+      run_minutes:
+        description: "How long this run watches (minutes)"
+        default: "330"
 
 permissions:
   contents: read
@@ -32,60 +37,44 @@ jobs:
           # The branch's latest code, not the commit of when this run was lined up.
           ref: ${{ github.ref_name }}
 
-      - name: Set up SSH to the server
-        env:
-          FEED_SSH_KEY: ${{ secrets.FEED_SSH_KEY }}
-          FEED_HOST: ${{ secrets.FEED_HOST }}
-          FEED_HOST_BACKUP: ${{ secrets.FEED_HOST_BACKUP }}
-          FEED_KNOWN_HOSTS: ${{ secrets.FEED_KNOWN_HOSTS }}
-        shell: bash
-        run: |
-          if [ -z "$FEED_SSH_KEY" ] || [ -z "$FEED_HOST" ] || [ -z "$FEED_KNOWN_HOSTS" ]; then
-            echo "::error::The secrets FEED_SSH_KEY, FEED_HOST and FEED_KNOWN_HOSTS are needed."
-            exit 1
-          fi
-          install -d -m 700 ~/.ssh
-          (umask 077 && printf '%s\n' "$FEED_SSH_KEY" > ~/.ssh/feed_key && printf '%s\n' "$FEED_KNOWN_HOSTS" > ~/.ssh/known_hosts)
-          # One connection for the whole run; every check is a short session over it.
-          cat > ~/.ssh/config <<EOF
-          Host feed
-            HostName $FEED_HOST
-            User stockfeed
-            IdentityFile ~/.ssh/feed_key
-            IdentitiesOnly yes
-            BatchMode yes
-            StrictHostKeyChecking yes
-            ConnectTimeout 20
-            ServerAliveInterval 15
-            ServerAliveCountMax 3
-            ControlMaster auto
-            ControlPath ~/.ssh/feed-%C
-            ControlPersist 10m
-          EOF
-          # The standby server (FEED_KNOWN_HOSTS then lists both servers' keys) takes the
-          # checks the main one does not.
-          if [ -n "$FEED_HOST_BACKUP" ]; then
-            sed -e '1s/^Host feed$/Host feed2/' -e "2s/HostName .*/HostName $FEED_HOST_BACKUP/" ~/.ssh/config > ~/.ssh/feed2
-            cat ~/.ssh/feed2 >> ~/.ssh/config && rm ~/.ssh/feed2
-          fi
+      - name: Restore what was in stock at the end of the last run
+        uses: actions/cache/restore@v4
+        with:
+          path: stock_state.json
+          key: stock-state-${{ github.run_id }}
+          restore-keys: stock-state-
 
-      - name: Check Apple at GitHub's place in the shared cycle and hand each check to the server
+      - name: Check Apple every 10 minutes, alert at once, status every 30 minutes
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PART_NUMBERS: ${{ vars.PART_NUMBERS }}
-          FEED_HOST_BACKUP: ${{ secrets.FEED_HOST_BACKUP }}
+          RUN_MINUTES: ${{ inputs.run_minutes || '330' }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          case "$RUN_MINUTES" in
+            '' | *[!0-9]*) echo "::error::run_minutes must be a whole number."; exit 1 ;;
+          esac
           # Line up the next run once this one has worked for 10 minutes. A run that fails
           # sooner lines up nothing (GitHub ends the job and its leftovers), so a broken setup
           # cannot loop. Detached from this step's output, which GitHub would wait for.
           ( sleep 600 && gh workflow run stock-watch.yml --ref "$GITHUB_REF_NAME" && echo "The next run is lined up." ) \
             > "$RUNNER_TEMP/line-up.log" 2>&1 < /dev/null &
-          backup=()
-          if [ -n "$FEED_HOST_BACKUP" ]; then backup=(--backup feed2); fi
-          python3 -u check_stock.py --probe feed "${backup[@]}" --every 135 --offset 0 --minutes 330
+          # The watcher runs until stopped; it writes stock_state.json after every check, so
+          # stopping it after RUN_MINUTES loses nothing.
+          status=0
+          timeout --signal=INT "${RUN_MINUTES}m" \
+            python3 -u check_stock.py --watch --every 600 --offset 0 --status-minutes 30 --source github || status=$?
+          if [ "$status" -eq 124 ] || [ "$status" -eq 130 ]; then status=0; fi
+          exit "$status"
+
+      - name: Keep what is in stock for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: stock_state.json
+          key: stock-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Start the next run unless it is lined up
         env:
@@ -102,5 +91,5 @@ jobs:
             gh workflow run stock-watch.yml --ref "$GITHUB_REF_NAME" && exit 0
             sleep 20
           done
-          echo "::error::Could not start the next run; the server reports GitHub's silence after 30 minutes."
+          echo "::error::Could not start the next run; the watchdog starts one within minutes."
           exit 1

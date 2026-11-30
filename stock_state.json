@@ -11,10 +11,50 @@
     "MJY34ZA/A",
     "MJY24ZA/A",
     "MJY54ZA/A",
-    "MJY44ZA/A"
+    "MJY44ZA/A",
+    "MK2D4ZA/A",
+    "MK2E4ZA/A",
+    "MK2F4ZA/A",
+    "MK2G4ZA/A",
+    "MK2H4ZA/A",
+    "MK2J4ZA/A",
+    "MK2K4ZA/A",
+    "MK2L4ZA/A"
   ],
   "location": "Central",
   "available": [
+    {
+      "partNumber": "MJXT4ZA/A",
+      "product": "iPhone 18 Pro Max 512GB Black"
+    },
+    {
+      "partNumber": "MJXU4ZA/A",
+      "product": "iPhone 18 Pro Max 512GB Silver"
+    },
+    {
+      "partNumber": "MJXV4ZA/A",
+      "product": "iPhone 18 Pro Max 512GB Burgundy"
+    },
+    {
+      "partNumber": "MJXW4ZA/A",
+      "product": "iPhone 18 Pro Max 512GB Glacier"
+    },
+    {
+      "partNumber": "MJXX4ZA/A",
+      "product": "iPhone 18 Pro Max 1TB Black"
+    },
+    {
+      "partNumber": "MJXY4ZA/A",
+      "product": "iPhone 18 Pro Max 1TB Silver"
+    },
+    {
+      "partNumber": "MJY04ZA/A",
+      "product": "iPhone 18 Pro Max 1TB Burgundy"
+    },
+    {
+      "partNumber": "MJY14ZA/A",
+      "product": "iPhone 18 Pro Max 1TB Glacier"
+    },
     {
       "partNumber": "MJY24ZA/A",
       "product": "iPhone 18 Pro Max 2TB Black"
@@ -30,7 +70,18 @@
     {
       "partNumber": "MJY54ZA/A",
       "product": "iPhone 18 Pro Max 2TB Glacier"
+    },
+    {
+      "partNumber": "MK2D4ZA/A",
+      "product": "iPhone Duo 256GB Star White"
+    },
+    {
+      "partNumber": "MK2E4ZA/A",
+      "product": "iPhone Duo 256GB Night Sky"
+    },
+    {
+      "partNumber": "MK2F4ZA/A",
+      "product": "iPhone Duo 512GB Star White"
     }
-  ],
-  "updated_hkt": "2026-10-02 12:00:41 HKT"
+  ]
 }
