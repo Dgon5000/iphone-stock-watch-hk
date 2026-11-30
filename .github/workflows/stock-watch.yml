@@ -2,13 +2,17 @@ name: iPhone Stock Watch (Apple Store Hong Kong)
 
 # GitHub alone checks Apple (since 30 November 2026; the VPS are switched off): every 10
 # minutes at :00, :10, … on the clock, a Telegram alert as soon as something comes into
-# stock or sells out, and a quiet status every 30 minutes.
+# stock or sells out, and a quiet status every 30 minutes. The Telegram bot (/iphone,
+# /report) runs alongside it.
 #
 # Runs follow each other: 10 minutes into a run the next one is lined up. It waits (one
 # at a time, see concurrency) and takes over as soon as this run ends, after its 5.5 hours
 # or earlier if GitHub loses it. What was in stock (stock_state.json) goes from run to run
 # through the Actions cache, so a new run reports only real changes; the first run starts
-# from the copy in the repository. GitHub often skips the watchdog's schedule, so the
+# from the copy in the repository. The check history that /report reads goes the same way,
+# but encrypted (gzip + AES-256, key in the HISTORY_KEY secret), since the repository and
+# its caches are public; without a cached copy it starts from the encrypted release asset
+# history-seed (the history of the servers up to 30 November 2026). GitHub often skips the watchdog's schedule, so the
 # chain must not depend on it.
 on:
   workflow_dispatch:
@@ -44,7 +48,36 @@ jobs:
           key: stock-state-${{ github.run_id }}
           restore-keys: stock-state-
 
-      - name: Check Apple every 10 minutes, alert at once, status every 30 minutes
+      - name: Restore the check history (encrypted)
+        uses: actions/cache/restore@v4
+        with:
+          path: history.enc
+          key: history-${{ github.run_id }}
+          restore-keys: history-
+
+      - name: Decrypt the check history
+        env:
+          HISTORY_KEY: ${{ secrets.HISTORY_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [ -z "$HISTORY_KEY" ]; then
+            echo "::warning::No HISTORY_KEY secret: /report starts from an empty history, which is not kept."
+            exit 0
+          fi
+          if [ ! -s history.enc ]; then
+            gh release download history-seed --pattern history.enc --repo "$GITHUB_REPOSITORY" \
+              || { echo "::warning::No history in the cache or in the release history-seed."; exit 0; }
+          fi
+          if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:HISTORY_KEY -in history.enc | gunzip > stock_history.jsonl; then
+            echo "History: $(wc -l < stock_history.jsonl) checks."
+            touch "$RUNNER_TEMP/history-ok"  # only then is the history encrypted and kept again
+          else
+            echo "::error::Could not decrypt the history; it is not overwritten."
+            rm -f stock_history.jsonl
+          fi
+
+      - name: Check Apple every 10 minutes, alert at once, status every 30 minutes; answer /iphone and /report
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -61,12 +94,17 @@ jobs:
           # cannot loop. Detached from this step's output, which GitHub would wait for.
           ( sleep 600 && gh workflow run stock-watch.yml --ref "$GITHUB_REF_NAME" && echo "The next run is lined up." ) \
             > "$RUNNER_TEMP/line-up.log" 2>&1 < /dev/null &
+          # The bot (/iphone, /report) runs next to the watcher for the same time. Runs never
+          # overlap (concurrency), so only one bot asks Telegram for messages at a time.
+          timeout --signal=INT "${RUN_MINUTES}m" python3 -u check_stock.py --bot &
+          bot=$!
           # The watcher runs until stopped; it writes stock_state.json after every check, so
           # stopping it after RUN_MINUTES loses nothing.
           status=0
           timeout --signal=INT "${RUN_MINUTES}m" \
             python3 -u check_stock.py --watch --every 600 --offset 0 --status-minutes 30 --source github || status=$?
           if [ "$status" -eq 124 ] || [ "$status" -eq 130 ]; then status=0; fi
+          wait "$bot" || true
           exit "$status"
 
       - name: Keep what is in stock for the next run
@@ -75,6 +113,27 @@ jobs:
         with:
           path: stock_state.json
           key: stock-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Encrypt the check history for the next run
+        if: always()
+        env:
+          HISTORY_KEY: ${{ secrets.HISTORY_KEY }}
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/history-ok" ] && [ -s stock_history.jsonl ]; then
+            gzip -9 -c stock_history.jsonl | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:HISTORY_KEY -out history.enc
+            echo "History kept: $(wc -l < stock_history.jsonl) checks."
+          else
+            rm -f history.enc
+            echo "No history to keep."
+          fi
+
+      - name: Keep the check history for the next run
+        if: always() && hashFiles('history.enc') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: history.enc
+          key: history-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Start the next run unless it is lined up
         env:
